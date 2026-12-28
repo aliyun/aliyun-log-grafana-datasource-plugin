@@ -231,27 +231,101 @@ function safeJsonStringify(obj: any) {
   }
 }
 
-export function replaceFormat(
-  value: { forEach: (arg0: (v: string) => void) => void; join: (arg0: string) => void },
-  variable: { multi: any; includeAll: any; name: string; label: any; description: string }
-) {
-if (typeof value === 'object' && (variable.multi || variable.includeAll)) {
-  const a: string[] = [];
-  value.forEach(function (v: string) {
-    if (variable.name === variable.label || (variable.description && variable.description.indexOf('field_search') >= 0)) {
-      a.push('"' + variable.name + '":"' + v + '"');
-    } else {
-      a.push(v);
+function findVariableInScene(name: string, scopedVars?: any) {
+  try {
+    const sceneRef = scopedVars?.__sceneObject?.value;
+    let current = typeof sceneRef?.valueOf === 'function' ? sceneRef.valueOf() : sceneRef;
+    while (current) {
+      const found = current?.state?.$variables?.getByName?.(name);
+      // Skip repeat-proxy LocalValueVariable nodes (type === 'system'), which omit label/description/allValue.
+      if (found?.state && found.state.type !== 'system') {
+        return {
+          name: found.state.name,
+          label: found.state.label,
+          description: found.state.description,
+          multi: found.state.isMulti,
+          includeAll: found.state.includeAll,
+          allValue: found.state.allValue,
+        };
+      }
+      current = current.parent;
     }
-  });
-  return a.join(' OR ');
-}
-if (_.isArray(value)) {
-  return value.join(' OR ');
-}
-return value;
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
+function resolveVariableMeta(variable: any, scopedVars?: any) {
+  if (!variable || typeof variable !== 'object') {
+    return variable;
+  }
+  if (
+    (variable.label !== undefined && variable.description !== undefined) ||
+    (variable.description !== undefined && 'current' in variable)
+  ) {
+    return variable;
+  }
+  if (!variable.name) {
+    return variable;
+  }
+  let matched: any = findVariableInScene(variable.name, scopedVars);
+  if (!matched) {
+    try {
+      const variables = getTemplateSrv()?.getVariables?.();
+      if (Array.isArray(variables)) {
+        matched = variables.find((item: any) => item?.name === variable.name);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  if (!matched) {
+    return variable;
+  }
+  return {
+    ...variable,
+    label: variable.label !== undefined ? variable.label : matched.label,
+    description: variable.description !== undefined ? variable.description : matched.description,
+    multi: variable.multi !== undefined ? variable.multi : matched.multi,
+    includeAll: variable.includeAll !== undefined ? variable.includeAll : matched.includeAll,
+    allValue: variable.allValue !== undefined ? variable.allValue : matched.allValue,
+  };
+}
+
+function formatVariableWithMeta(value: any, variable: any, scopedVars?: any) {
+  const resolvedVar = resolveVariableMeta(variable, scopedVars);
+  const isFieldSearch =
+    Boolean(resolvedVar?.name) &&
+    (resolvedVar.name === resolvedVar.label ||
+      (typeof resolvedVar.description === 'string' && resolvedVar.description.indexOf('field_search') >= 0));
+
+  if (Array.isArray(value) && (resolvedVar?.multi || resolvedVar?.includeAll)) {
+    const a: string[] = [];
+    value.forEach(function (v: string) {
+      if (isFieldSearch) {
+        a.push('"' + resolvedVar.name + '":"' + v + '"');
+      } else {
+        a.push(v);
+      }
+    });
+    return a.join(' OR ');
+  }
+  if (typeof value === 'string' && value !== '' && resolvedVar?.multi && isFieldSearch) {
+    if (resolvedVar.includeAll && resolvedVar.allValue && value === resolvedVar.allValue) {
+      return value;
+    }
+    return '"' + resolvedVar.name + '":"' + value + '"';
+  }
+  if (_.isArray(value)) {
+    return value.join(' OR ');
+  }
+  return value;
+}
+
+export function replaceFormat(value: any, variable: any) {
+  return formatVariableWithMeta(value, variable);
+}
 
 export function replaceQueryParameters(q: SLSQuery | string, options: DataQueryRequest<SLSQuery>) {
   if (typeof q !== 'string' && q.hide) {
@@ -263,10 +337,8 @@ export function replaceQueryParameters(q: SLSQuery | string, options: DataQueryR
   } else {
     varQuery = q.query;
   }
-  let query = getTemplateSrv().replace(
-    varQuery,
-    options.scopedVars,
-    replaceFormat
+  let query = getTemplateSrv().replace(varQuery, options?.scopedVars, (value: any, variable: any) =>
+    formatVariableWithMeta(value, variable, options?.scopedVars)
   );
 
   const re = /\$([0-9]+)([dmhs])/g;
