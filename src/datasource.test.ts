@@ -87,6 +87,19 @@ describe('variable formatting compatibility', () => {
         })
       ).toBe('Windows');
     });
+
+    it('uses fast path for legacy variable with unset label', () => {
+      const result = replaceFormat(['3'], {
+        name: 'roombox_role',
+        label: undefined,
+        description: 'field_search',
+        current: { value: ['3'] },
+        multi: true,
+        includeAll: true,
+      });
+      expect(result).toBe('"roombox_role":"3"');
+      expect(getVariables).not.toHaveBeenCalled();
+    });
   });
 
   describe('Scenes mode via scopedVars.__sceneObject', () => {
@@ -140,14 +153,13 @@ describe('variable formatting compatibility', () => {
       },
     };
 
-    const makeOptions = (values: Record<string, any>, sceneNode: any) => ({
+    const makeOptions = (sceneNode: any) => ({
       scopedVars: {
         __sceneObject: {
           text: '',
           value: { valueOf: () => sceneNode },
         },
       },
-      values,
     });
 
     it('resolves label and description from scene graph for panel-16 query', () => {
@@ -171,7 +183,7 @@ describe('variable formatting compatibility', () => {
 
       const query =
         '( ${Source} ) and ( ${roombox_sid} ) and (${roombox_role}) and ( ${event_id} ) and  event_param.click : *  | select count(1) as pv from log';
-      const opts = makeOptions(values, rootNode);
+      const opts = makeOptions(rootNode);
       const result = replaceQueryParameters(query, { scopedVars: opts.scopedVars } as any);
       expect(result).toBe(
         '( "Source":"Windows" OR "Source":"Mac" ) and ( * ) and ("roombox_role":"3") and ( "event_id":"BC3005" ) and  event_param.click : *  | select count(1) as pv from log'
@@ -181,7 +193,7 @@ describe('variable formatting compatibility', () => {
 
     it('formats multi-select single-element array and string from scene node', () => {
       const rootNode = makeSceneNode(rootVars);
-      const scopedVars = makeOptions({}, rootNode).scopedVars;
+      const scopedVars = makeOptions(rootNode).scopedVars;
       const captured: Record<string, any> = {};
       replace.mockImplementation((_q: string, _s: any, format: any) => {
         captured.arr = format(['3'], { name: 'roombox_role', type: 'custom', multi: true, includeAll: true });
@@ -198,6 +210,39 @@ describe('variable formatting compatibility', () => {
       expect(captured.all).toBe('*');
       expect(captured.plain).toBe('a OR b');
       expect(captured.single).toBe('x');
+    });
+
+    it('formats single-string value matching stale allValue when includeAll is false', () => {
+      const rootNode = makeSceneNode(rootVars);
+      const scopedVars = makeOptions(rootNode).scopedVars;
+      replace.mockImplementation((_q: string, _s: any, format: any) =>
+        format('*', { name: 'event_id', type: 'query', multi: true, includeAll: false })
+      );
+
+      expect(replaceQueryParameters('${event_id}', { scopedVars } as any)).toBe('"event_id":"*"');
+      expect(getVariables).not.toHaveBeenCalled();
+    });
+
+    it('skips LocalValueVariable repeat proxies (type system) to resolve ancestor metadata', () => {
+      const rootNode = makeSceneNode(rootVars);
+      const repeatedNode = makeSceneNode(
+        {
+          Source: {
+            type: 'system',
+            name: 'Source',
+            isMulti: true,
+            includeAll: true,
+          },
+        },
+        rootNode
+      );
+      const scopedVars = makeOptions(repeatedNode).scopedVars;
+      replace.mockImplementation((_q: string, _s: any, format: any) =>
+        format('Windows', { name: 'Source', type: 'system', multi: true, includeAll: true })
+      );
+
+      expect(replaceQueryParameters('${Source}', { scopedVars } as any)).toBe('"Source":"Windows"');
+      expect(getVariables).not.toHaveBeenCalled();
     });
 
     it('prefers section-scoped child variable over parent variable', () => {
@@ -222,13 +267,51 @@ describe('variable formatting compatibility', () => {
         },
         rootNode
       );
-      const scopedVars = makeOptions({}, childNode).scopedVars;
+      const scopedVars = makeOptions(childNode).scopedVars;
       replace.mockImplementation((_q: string, _s: any, format: any) =>
         format(['prod', 'staging'], { name: 'env', type: 'custom', multi: true, includeAll: true })
       );
 
       expect(replaceQueryParameters('${env}', { scopedVars } as any)).toBe('"env":"prod" OR "env":"staging"');
     });
+
+    it.each([
+      { label: 'Environment', description: '' },
+      { label: undefined, description: undefined },
+    ])(
+      'keeps plain section-scoped child variable unprefixed when shadowing root field_search (%j)',
+      (childMeta) => {
+        const rootNode = makeSceneNode({
+          env: {
+            type: 'custom',
+            name: 'env',
+            label: 'env',
+            description: 'field_search',
+            isMulti: true,
+            includeAll: true,
+          },
+        });
+        const childNode = makeSceneNode(
+          {
+            env: {
+              type: 'custom',
+              name: 'env',
+              ...childMeta,
+              isMulti: true,
+              includeAll: true,
+            },
+          },
+          rootNode
+        );
+        const scopedVars = makeOptions(childNode).scopedVars;
+        replace.mockImplementation((_q: string, _s: any, format: any) =>
+          format(['prod', 'staging'], { name: 'env', type: 'custom', multi: true, includeAll: true })
+        );
+
+        expect(replaceQueryParameters('${env}', { scopedVars } as any)).toBe('prod OR staging');
+        expect(getVariables).not.toHaveBeenCalled();
+      }
+    );
   });
 
   describe('Scenes mode via getTemplateSrv().getVariables() fallback', () => {
@@ -278,6 +361,50 @@ describe('variable formatting compatibility', () => {
       expect(replaceFormat(['Windows', 'Mac'], { name: 'Source', multi: true, includeAll: true })).toBe(
         'Windows OR Mac'
       );
+    });
+
+    it('falls back to getTemplateSrv().getVariables() when scene traversal throws', () => {
+      getVariables.mockReturnValue([
+        { name: 'Source', label: 'Source', description: 'field_search', multi: true, includeAll: true, allValue: '*' },
+      ]);
+      replace.mockImplementation((_q: string, _s: any, format: any) =>
+        format(['Windows', 'Mac'], { name: 'Source', type: 'custom', multi: true, includeAll: true })
+      );
+
+      const throwingValueOf = {
+        __sceneObject: {
+          text: '',
+          value: {
+            valueOf: () => {
+              throw new Error('scene unwrap failed');
+            },
+          },
+        },
+      };
+      expect(replaceQueryParameters('${Source}', { scopedVars: throwingValueOf } as any)).toBe(
+        '"Source":"Windows" OR "Source":"Mac"'
+      );
+
+      const throwingGetByName = {
+        __sceneObject: {
+          text: '',
+          value: {
+            valueOf: () => ({
+              state: {
+                $variables: {
+                  getByName: () => {
+                    throw new Error('scene lookup failed');
+                  },
+                },
+              },
+            }),
+          },
+        },
+      };
+      expect(replaceQueryParameters('${Source}', { scopedVars: throwingGetByName } as any)).toBe(
+        '"Source":"Windows" OR "Source":"Mac"'
+      );
+      expect(getVariables).toHaveBeenCalledTimes(2);
     });
   });
 });

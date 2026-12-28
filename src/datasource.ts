@@ -232,21 +232,26 @@ function safeJsonStringify(obj: any) {
 }
 
 function findVariableInScene(name: string, scopedVars?: any) {
-  const sceneRef = scopedVars?.__sceneObject?.value;
-  let current = typeof sceneRef?.valueOf === 'function' ? sceneRef.valueOf() : sceneRef;
-  while (current) {
-    const found = current?.state?.$variables?.getByName?.(name);
-    if (found?.state) {
-      return {
-        name: found.state.name,
-        label: found.state.label,
-        description: found.state.description,
-        multi: found.state.isMulti,
-        includeAll: found.state.includeAll,
-        allValue: found.state.allValue,
-      };
+  try {
+    const sceneRef = scopedVars?.__sceneObject?.value;
+    let current = typeof sceneRef?.valueOf === 'function' ? sceneRef.valueOf() : sceneRef;
+    while (current) {
+      const found = current?.state?.$variables?.getByName?.(name);
+      // Skip repeat-proxy LocalValueVariable nodes (type === 'system'), which omit label/description/allValue.
+      if (found?.state && found.state.type !== 'system') {
+        return {
+          name: found.state.name,
+          label: found.state.label,
+          description: found.state.description,
+          multi: found.state.isMulti,
+          includeAll: found.state.includeAll,
+          allValue: found.state.allValue,
+        };
+      }
+      current = current.parent;
     }
-    current = current.parent;
+  } catch {
+    return undefined;
   }
   return undefined;
 }
@@ -255,7 +260,10 @@ function resolveVariableMeta(variable: any, scopedVars?: any) {
   if (!variable || typeof variable !== 'object') {
     return variable;
   }
-  if (variable.label !== undefined && variable.description !== undefined) {
+  if (
+    (variable.label !== undefined && variable.description !== undefined) ||
+    (variable.description !== undefined && 'current' in variable)
+  ) {
     return variable;
   }
   if (!variable.name) {
@@ -304,7 +312,7 @@ function formatVariableWithMeta(value: any, variable: any, scopedVars?: any) {
     return a.join(' OR ');
   }
   if (typeof value === 'string' && value !== '' && resolvedVar?.multi && isFieldSearch) {
-    if (resolvedVar.allValue && value === resolvedVar.allValue) {
+    if (resolvedVar.includeAll && resolvedVar.allValue && value === resolvedVar.allValue) {
       return value;
     }
     return '"' + resolvedVar.name + '":"' + value + '"';
