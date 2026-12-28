@@ -1,5 +1,10 @@
 # Changelog
 
+# 2.39.3 (2026-12-28)
+
+- 修复 Grafana Scenes / Dashboard v2 模式下自定义变量格式函数缺失 `label` 和 `description` 导致 `field_search`（以及 `name === label`）变量丢失 `"field":"value"` 前缀的问题，同时兼容多选变量单值字符串场景与旧版 Legacy 模式。
+- 补充模板变量格式化单元测试，并在 Grafana 13.0.2（Scenes v1/v2）和 Grafana 11.4.0（Legacy 非 Scenes）容器中完成端到端回归验证。
+
 # 2.39.2 (2026-09-09)
 
 - 新增 GitHub Actions 手动打包流程，按已有 tag 校验并打包已提交的 dist，提供安装 ZIP 和 SHA256 校验文件。
